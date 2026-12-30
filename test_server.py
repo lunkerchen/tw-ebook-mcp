@@ -149,6 +149,24 @@ async def two():
 a, b = asyncio.run(two())
 assert len(made) == 1 and a["count"] == b["count"] == 1, (len(made), a, b)
 
+# 兩個搜尋同時遇到挑戰過期：鎖內只重開首頁一次（不重複導覽）
+reopens = 0
+async def slow_open(*a, **k):
+    global reopens
+    await asyncio.sleep(0.01)
+    reopens += 1
+    return "<html></html>"
+
+class SlowChallengePage(FakePage):
+    async def evaluate(self, js, arg=None):
+        await asyncio.sleep(0.01)
+        return await super().evaluate(js, arg)
+
+hyread._one_page = SlowChallengePage([(403, "", CHALLENGE), (403, "", CHALLENGE), (200, "", RESULT), (200, "", RESULT)])
+hyread._open = slow_open
+a, b = asyncio.run(two())
+assert reopens == 1 and a["count"] == b["count"] == 1, (reopens, a, b)
+
 # 限流：回報解除時間；期間不再送任何請求（重試只會延長封鎖）
 page = FakePage([(429, "3331", LIMITED)])
 r, _ = run_search(page)

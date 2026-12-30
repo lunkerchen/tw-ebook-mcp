@@ -44,4 +44,37 @@ assert sorted(e["library"] for e in r["errors"]) == ["壞館", "逾時館"], r["
 assert "udn status 500" in next(e for e in r["errors"] if e["library"] == "壞館")["error"], r["errors"]
 # 每館最多 max_results 筆
 assert len(asyncio.run(udn.search("村上春樹", 1))["books"]) == 1
+
+# 併發同館同書（如「台／臺」雙查詢）：in-flight coalescing 讓同一本詳情只打一次 API
+detail_calls = []
+
+
+def slow_handler(req):
+    if "searchBookData" in req.url.path:
+        return httpx.Response(200, json=load("udn_search.json"))
+    iid = req.url.path.split("/")[-1]
+    detail_calls.append(iid)
+    return httpx.Response(200, json=load(f"udn_detail_{iid}.json"))
+
+
+async def test_coalesce():
+    _http.libraries = lambda p: [LIBS[0]]
+    _http.client = lambda **kw: _real(transport=httpx.MockTransport(slow_handler))
+    orig_req = _http.request
+
+    async def delayed_request(*a, **k):
+        await asyncio.sleep(0.01)
+        return await orig_req(*a, **k)
+
+    _http.request = delayed_request
+    try:
+        r1, r2 = await asyncio.gather(udn.search("台灣", 5), udn.search("臺灣", 5))
+    finally:
+        _http.request = orig_req
+    assert len(r1["books"]) == 2 and len(r2["books"]) == 2
+    # 兩個併發搜尋各有 2 本同 iid：合併後總共只打 2 次詳情，而非 4 次
+    assert sorted(detail_calls) == ["165570", "97147"], detail_calls
+
+
+asyncio.run(test_coalesce())
 print("ok")

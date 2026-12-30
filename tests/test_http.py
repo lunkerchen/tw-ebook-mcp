@@ -53,6 +53,23 @@ async def main():
         r = await _http.per_library([{"code": "a", "name": "A"}, {"code": "bad", "name": "B"}], fn)
         assert r["books"] == [{"title": "a"}] and [e["library"] for e in r["errors"]] == ["B"], r
 
+    # 連線池與逾時設定：keepalive >= 40（涵蓋 23 館以上）、connect 逾時短於 read 逾時
+    async with _http.client() as c_default:
+        assert c_default.timeout.connect == _http.CONNECT_TIMEOUT and c_default.timeout.read == _http.TIMEOUT
+        assert _http._DEFAULT_LIMITS.max_keepalive_connections >= 40
+
+    # semaphore 同平台同 event loop 共用；close_all() 關閉本 loop 共用 client
+    assert _http.semaphore("udn") is _http.semaphore("udn")
+    s1 = _http.shared("test_close_key")
+    assert not s1.is_closed
+    await _http.close_all()
+    assert s1.is_closed
+
 asyncio.run(main())
-assert len(_http.libraries("ebookservice")) >= 20
+# libraries() 使用快取且回傳新複本，不因呼叫端修改而污染快取
+libs1 = _http.libraries("ebookservice")
+assert len(libs1) >= 20
+libs1.clear()
+libs2 = _http.libraries("ebookservice")
+assert len(libs2) >= 20 and _http._load_all_libraries.cache_info().hits >= 1
 print("ok")

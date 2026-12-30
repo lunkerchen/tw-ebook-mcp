@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-HyRead MCP Server — 台灣公共圖書館 HyRead 電子書館藏查詢。
-實作在 platforms/hyread.py；這裡只留 FastMCP 工具定義。
-Tools: hyread_search / hyread_search_all_libraries / hyread_book_detail / hyread_session_status
+HyRead MCP Server — 台灣公共圖書館電子書館藏查詢（五平台一鍵搜尋 + HyRead 工具）。
+實作在 merge.py 與 platforms/；這裡只留 FastMCP 工具定義。
+Tools: ebook_search_all / hyread_search / hyread_search_all_libraries / hyread_book_detail / hyread_session_status
 """
 
 from fastmcp import Context, FastMCP
 from fastmcp.server.elicitation import AcceptedElicitation
 
 import merge
-from platforms import hyread
+from platforms import PLATFORM_TITLES, hyread
 
 mcp = FastMCP("hyread")
+_ELICIT_SCHEMA = [{k: {"title": t} for k, t in PLATFORM_TITLES.items()}]
 
 
 @mcp.tool()
@@ -41,23 +42,23 @@ async def hyread_session_status() -> dict:
     return await hyread.hyread_session_status()
 
 
-PLATFORM_TITLES = {"hyread": "HyRead（需 Camoufox）", "ebookservice": "台灣雲端書庫", "udn": "udn 讀書館",
-                   "airiti": "華藝 iRead", "pubu": "Pubu"}
-
-
 async def _ask_platforms(ctx: Context) -> list[str] | None:
     """跳勾選框問使用者要搜哪些平台；客戶端不支援、取消或沒勾任何一個時回 None（全查）。"""
     try:
-        r = await ctx.elicit("要搜尋哪些電子書平台？（不勾或取消＝全部）",
-                             response_type=[{k: {"title": t} for k, t in PLATFORM_TITLES.items()}])
+        r = await ctx.elicit("要搜尋哪些電子書平台？（不勾或取消＝全部）", response_type=_ELICIT_SCHEMA)
     except Exception:  # 客戶端不支援 elicitation
         return None
     return list(r.data) or None if isinstance(r, AcceptedElicitation) else None
 
 
 @mcp.tool()
-async def ebook_search_all(keyword: str, platforms: list[str] | None = None, max_per_library: int = 5,
-                           max_results: int = 20, ctx: Context = None) -> dict:
+async def ebook_search_all(
+    keyword: str,
+    platforms: list[str] | None = None,
+    max_per_library: int = 5,
+    max_results: int = 20,
+    ctx: Context = None,
+) -> dict:
     """一次搜尋台灣五個電子書平台，並合併同一本書。
 
     平台：hyread（HyRead One，需安裝 Camoufox）、ebookservice（台灣雲端書庫）、udn（udn 讀書館）、

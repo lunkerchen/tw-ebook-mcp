@@ -195,4 +195,13 @@ setup(udn=by_kw({"少年臺灣史": [TAI]}), ebookservice=by_kw({"少年台灣�
 r = asyncio.run(merge.search_all("少年台灣史", platforms=["udn", "ebookservice", "airiti"]))
 assert r["count"] == 1 and len(r["books"][0]["holdings"]) == 2, r  # 兩平台同書合併；ebookservice 兩次查到同一筆只算一次
 assert sorted(calls) == sorted(["少年台灣史", "少年臺灣史"] * 2 + ["少年台灣史"]), calls
+
+# 13. O(1) 倒排索引合併效能與正確性：400 本無 ISBN 書應在 50ms 內完成（優化前為 ~526ms）
+import time
+
+many = [B("airiti", "L", f"不同書籍名稱{i}：副標{i}", f"作者{i}") for i in range(400)]
+t0 = time.perf_counter()
+out_many = merge.merge_books(many, "不同")
+dt_ms = (time.perf_counter() - t0) * 1000
+assert len(out_many) == 400 and dt_ms < 50, f"merge_books(400) took {dt_ms:.1f}ms"
 print("ok")

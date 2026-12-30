@@ -19,87 +19,119 @@
       每館只取第 1 頁，最多 30 筆。
 """
 
+from __future__ import annotations
+
 import re
+from typing import Any
 from urllib.parse import urlencode
 
-from bs4 import BeautifulSoup
-
 from . import _http
+from ._html import compile_xpath, first, has_class_pred, parse_html, spaced_text, text_of
+from ._types import Book, PlatformResult, make_book
 
 PAGE_SIZE = 30
 
+_AUTHOR_ROLE_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_ISBN_STRIP_RE = re.compile(r"[^0-9Xx]")
+
+_XP_RESULT_SET = compile_xpath(f"//*[{has_class_pred('searchResultSet')}]")
+_XP_NO_RESULT = compile_xpath(f"//*[{has_class_pred('noResultSet')}]")
+_XP_PRODUCTS = compile_xpath(f".//*[{has_class_pred('productList')}]")
+_XP_H2_A = compile_xpath(".//h2//a")
+_XP_PUB_A = compile_xpath(f".//*[{has_class_pred('pubName')}]//a")
+_XP_AUTHOR_SPANS = compile_xpath(f".//*[{has_class_pred('authorName')}]//span")
+_XP_DETAIL_TITLE = compile_xpath(f"//*[{has_class_pred('bookBioContainer')}]//h2")
+_XP_PUBLISH_CONTENT = compile_xpath(f"//*[{has_class_pred('publishContent')}]")
+_XP_PUBLISH_ROWS = compile_xpath(f".//*[{has_class_pred('publishList')}]")
+_XP_BIO_TITLE = compile_xpath(f".//*[{has_class_pred('bioInfoTitle')}]")
+
 
 def _params(keyword: str) -> str:
-    fields = [(27, 1, 0), (28, 1, 0), (1, keyword, 1)]  # (fn, k, t)
-    q = [("p", 1), ("ps", PAGE_SIZE), ("o", 6), ("s", 1), ("BreadCrumbPath", "檢索結果頁")]
+    fields = ((27, 1, 0), (28, 1, 0), (1, keyword, 1))  # (fn, k, t)
+    q: list[tuple[str, Any]] = [("p", 1), ("ps", PAGE_SIZE), ("o", 6), ("s", 1), ("BreadCrumbPath", "檢索結果頁")]
     for i, (fn, k, t) in enumerate(fields):
-        q += [(f"sl[{i}].k", k), (f"sl[{i}].fn", fn), (f"sl[{i}].fl", 0), (f"sl[{i}].t", t), (f"sl[{i}].fq", "false")]
+        q.extend(((f"sl[{i}].k", k), (f"sl[{i}].fn", fn), (f"sl[{i}].fl", 0), (f"sl[{i}].t", t), (f"sl[{i}].fq", "false")))
     return urlencode(q)
 
 
-def parse(html: str, lib: dict, base: str, max_results: int) -> list:
-    soup = BeautifulSoup(html, "html.parser")
-    if not soup.select_one(".searchResultSet"):
-        if soup.select_one(".noResultSet"):
-            return []
-        raise ValueError("找不到 .searchResultSet／.noResultSet，頁面結構可能已變")
-    books = []
-    for p in soup.select(".searchResultSet .productList")[:max_results]:
-        a = p.select_one("h2 a")
-        if not a:
-            raise ValueError("productList 內找不到書名連結")
-        pub = p.select_one(".pubName a")
-        books.append({
-            "platform": "airiti",
-            "library": lib["name"],
-            "title": a.get_text(strip=True),
-            "author": _authors(p),
-            "publisher": pub.get_text(strip=True) if pub else None,
-            "isbn": None,
-            "url": f"{base}{a['href']}",
-            "status": None,
-        })
-    return books
-
-
-def _authors(container) -> str | None:
-    names = [re.sub(r"\s*\([^)]*\)\s*$", "", s.get_text(strip=True)) for s in container.select(".authorName span")]
+def _authors(container: Any) -> str | None:
+    names = (_AUTHOR_ROLE_RE.sub("", text_of(s)) for s in _XP_AUTHOR_SPANS(container))
     return "、".join(x for x in names if x and x != ";") or None
 
 
-def parse_detail(html: str, lib: dict, url: str) -> list:
+def parse(html: str, lib: dict[str, Any], base: str, max_results: int) -> list[Book]:
+    doc = parse_html(html)
+    if doc is None:
+        raise ValueError("找不到 .searchResultSet／.noResultSet，頁面結構可能已變")
+    rs = first(_XP_RESULT_SET(doc))
+    if rs is None:
+        if first(_XP_NO_RESULT(doc)) is not None:
+            return []
+        raise ValueError("找不到 .searchResultSet／.noResultSet，頁面結構可能已變")
+    books: list[Book] = []
+    lib_name = lib["name"]
+    for p in _XP_PRODUCTS(rs)[:max_results]:
+        a = first(_XP_H2_A(p))
+        href = a.get("href") if a is not None else None
+        if a is None or not href:
+            raise ValueError("productList 內找不到書名連結")
+        pub = first(_XP_PUB_A(p))
+        books.append(
+            make_book(
+                platform="airiti",
+                library=lib_name,
+                title=text_of(a),
+                author=_authors(p),
+                publisher=text_of(pub) if pub is not None else None,
+                url=f"{base}{href}",
+            )
+        )
+    return books
+
+
+def parse_detail(html: str, lib: dict[str, Any], url: str) -> list[Book]:
     """單筆結果時搜尋會 302 到詳目頁：解析成一本書（詳目頁有 ISBN）。"""
-    soup = BeautifulSoup(html, "html.parser")
-    title = soup.select_one(".bookBioContainer h2")
-    if not title or not title.get_text(strip=True):
+    doc = parse_html(html)
+    if doc is None:
         raise ValueError("詳目頁找不到書名，頁面結構可能已變")
-    fields = {}
-    for row in soup.select(".publishContent .publishList"):
-        label = row.select_one(".bioInfoTitle")
-        if label:
-            fields[label.get_text(strip=True)] = row
-    pub = soup.select_one(".publishContent .pubName a")
-    isbn = fields.get("ISBN")
-    isbn = re.sub(r"[^0-9Xx]", "", isbn.get_text(" ", strip=True).replace("ISBN", "")) if isbn else ""
-    return [{
-        "platform": "airiti",
-        "library": lib["name"],
-        "title": title.get_text(strip=True),
-        "author": _authors(soup.select_one(".publishContent") or soup),
-        "publisher": pub.get_text(strip=True) if pub else None,
-        "isbn": isbn.upper() or None,
-        "url": url,
-        "status": None,
-    }]
+    title = first(_XP_DETAIL_TITLE(doc))
+    title_text = text_of(title)
+    if not title_text:
+        raise ValueError("詳目頁找不到書名，頁面結構可能已變")
+    content = first(_XP_PUBLISH_CONTENT(doc))
+    scope = content if content is not None else doc
+    fields: dict[str, Any] = {}
+    for row in _XP_PUBLISH_ROWS(scope):
+        label = first(_XP_BIO_TITLE(row))
+        if label is not None:
+            fields[text_of(label)] = row
+    pub = first(_XP_PUB_A(scope))
+    isbn_row = fields.get("ISBN")
+    isbn = _ISBN_STRIP_RE.sub("", spaced_text(isbn_row).replace("ISBN", "")) if isbn_row is not None else ""
+    return [
+        make_book(
+            platform="airiti",
+            library=lib["name"],
+            title=title_text,
+            author=_authors(scope),
+            publisher=text_of(pub) if pub is not None else None,
+            isbn=isbn.upper() or None,
+            url=url,
+        )
+    ]
 
 
-async def search(keyword: str, max_results: int) -> dict:
+async def search(keyword: str, max_results: int) -> PlatformResult:
+    if max_results <= 0:
+        return {"books": [], "errors": []}
     c = _http.shared("airiti")
-    async def one(lib):
+    query = _params(keyword)
+
+    async def one(lib: dict[str, Any]) -> list[Book]:
         base = f"https://{lib['code']}.airitibooks.com"
-        r = await _http.request(c, "GET", f"{base}/Search/SearchResult?{_params(keyword)}")
+        r = await _http.request(c, "GET", f"{base}/Search/SearchResult?{query}")
         if r.url.path.lower() == "/publication/details":
             return parse_detail(r.text, lib, str(r.url))[:max_results]
         return parse(r.text, lib, base, max_results)
 
-    return await _http.per_library(_http.libraries("airiti"), one)
+    return await _http.per_library(_http.libraries("airiti"), one, sem=_http.semaphore("airiti"))

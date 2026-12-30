@@ -15,11 +15,10 @@ import sys
 from pathlib import Path
 
 import httpx
-from bs4 import BeautifulSoup
+from lxml import html as lxml_html
 
 OUT = Path(__file__).resolve().parent.parent / "libraries.json"
-CLIENT = httpx.Client(timeout=15, transport=httpx.HTTPTransport(retries=2),
-                      follow_redirects=True)
+CLIENT = httpx.Client(timeout=15, transport=httpx.HTTPTransport(retries=2), follow_redirects=True)
 # Pubu libraries whose home page redirects to the login page, so no anonymous search
 # (checked 2026-12-08: /library/<id> -> /library/<code>/login, search never binds to the library).
 PUBU_LOGIN_REQUIRED = {"ilccb", "phhcc"}
@@ -59,32 +58,37 @@ def udn():
 
 
 def moc():
-    soup = BeautifulSoup(get("https://ebook.moc.gov.tw/").text, "html.parser")
+    doc = lxml_html.document_fromstring(get("https://ebook.moc.gov.tw/").text)
     airiti, pubu = {}, {}
-    for b in soup.select("div.popList b"):
-        county = b.find("i")
-        if not county:
+    for b in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' popList ')]//b"):
+        counties = b.xpath(".//i")
+        if not counties:
             continue
-        for a in b.find_all("a", href=True):
-            href = a["href"]
+        county_text = "".join(counties[0].itertext()).strip()
+        for a in b.xpath(".//a[@href]"):
+            href = a.get("href", "")
             m = re.match(r"https?://([a-z0-9-]+)\.airitibooks\.com", href, re.I)
             if m and m.group(1).lower() != "www":
-                airiti[m.group(1).lower()] = county.get_text(strip=True)
+                airiti[m.group(1).lower()] = county_text
             m = re.match(r"https?://www\.pubu\.com\.tw/library/([^/?#]+)", href)
             if m:
-                pubu[m.group(1)] = county.get_text(strip=True)
+                pubu[m.group(1)] = county_text
     return airiti, pubu
 
 
 def airiti_partners():
-    """Public libraries from Airiti's partner list. html.parser lowercases attributes.
+    """Public libraries from Airiti's partner list. lxml lowercases HTML attributes.
     Overseas = areaid Oversea, or name says 海外 (CCSNCL is areaid TW_North but an overseas
     centre; its search returns nothing)."""
-    soup = BeautifulSoup(get("https://www.airitibooks.com/OtherLibraries/ToOtherLibraryLoginIndex").text,
-                         "html.parser")
-    return {x["unwebsitecode"].lower(): x["unitname"].strip()
-            for x in soup.select("li.ulLiClass[unitid=L]")
-            if x["areaid"] != "Oversea" and "海外" not in x["unitname"] and x.get("unwebsitecode")}
+    doc = lxml_html.document_fromstring(
+        get("https://www.airitibooks.com/OtherLibraries/ToOtherLibraryLoginIndex").text
+    )
+    items = doc.xpath("//li[contains(concat(' ', normalize-space(@class), ' '), ' ulLiClass ') and @unitid='L']")
+    return {
+        x.get("unwebsitecode", "").lower(): x.get("unitname", "").strip()
+        for x in items
+        if x.get("areaid") != "Oversea" and "海外" not in x.get("unitname", "") and x.get("unwebsitecode")
+    }
 
 
 def main():
